@@ -41,7 +41,7 @@ GET 以外は、同じ Origin・`X-Requested-With: portfolio`・`Content-Type: a
 | `GET /api/portfolio?currency=JPY\|USD&period=1m\|3m\|6m\|1y\|3y\|all` | 概要（総資産・現金・有価証券・取得額・評価損益）、現金残高、保有銘柄、日次の系列 |
 | `GET /api/instruments`、`POST /api/instruments` | 銘柄の一覧と登録（`{"kind":"stock","code":"7203.T"}` か `{"kind":"fund","code":"252634"}`）。登録時に価格を取り込む |
 | `DELETE /api/instruments/{id}` | 取引が無い銘柄を削除 |
-| `GET /api/transactions`、`POST /api/transactions` | 売買の一覧と登録。株式は単価と数量、投信の買いは金額、売りは数量を渡す |
+| `GET /api/transactions`、`POST /api/transactions` | 売買の一覧と登録。株式は単価と数量、投信の買いは金額か単価と数量、売りは数量を渡す |
 | `DELETE /api/transactions/{id}` | 取引を削除 |
 | `GET /api/cash`、`POST /api/cash`、`DELETE /api/cash/{id}` | 現金の残高と入出金（`amount` は符号付き） |
 | `GET /api/recurring`、`POST /api/recurring`、`DELETE /api/recurring/{id}` | 定期購入の一覧と登録・削除 |
