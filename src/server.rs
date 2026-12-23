@@ -45,11 +45,9 @@ impl From<sqlx::Error> for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
+        // 上流の応答や URL などの詳細は返さず、ログにだけ残す。
         error!(%error, "upstream error");
-        Self(
-            StatusCode::BAD_GATEWAY,
-            format!("取得できませんでした: {error:#}"),
-        )
+        Self(StatusCode::BAD_GATEWAY, "取得できませんでした".into())
     }
 }
 
@@ -528,7 +526,10 @@ async fn create_instrument(
                 .yahoo
                 .fetch_from(&symbol, from)
                 .await
-                .map_err(|e| bad_request(format!("銘柄を取得できませんでした: {e:#}")))?;
+                .map_err(|e| {
+                    error!(%e, symbol = %symbol, "yahoo fetch failed");
+                    bad_request("銘柄を取得できませんでした。しばらくしてから確認してください")
+                })?;
             if chart.bars.is_empty() {
                 return Err(bad_request(
                     "価格が見つかりません。シンボルを確認してください",
@@ -577,13 +578,15 @@ async fn create_instrument(
             let (source, name, bars) = match source {
                 "mufg" => {
                     let fund = state.sources.mufg.fetch(&code).await.map_err(|e| {
-                        bad_request(format!("基準価額を取得できませんでした: {e:#}"))
+                        error!(%e, code = %code, source = "mufg", "fund fetch failed");
+                        bad_request("基準価額を取得できませんでした。コードを確認してください")
                     })?;
                     ("mufg", fund.name, fund.bars)
                 }
                 "rakuten" => {
                     let fund = state.sources.rakuten.fetch(&code).await.map_err(|e| {
-                        bad_request(format!("基準価額を取得できませんでした: {e:#}"))
+                        error!(%e, code = %code, source = "rakuten", "fund fetch failed");
+                        bad_request("基準価額を取得できませんでした。コードを確認してください")
                     })?;
                     let name = body
                         .name
