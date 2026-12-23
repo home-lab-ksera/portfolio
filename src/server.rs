@@ -502,6 +502,10 @@ async fn list_instruments(State(state): State<AppState>) -> ApiResult<Json<serde
 struct CreateInstrument {
     kind: String,
     code: String,
+    /// 投信の取得元（`mufg` か `rakuten`）。省略時は `mufg`。
+    source: Option<String>,
+    /// 投信の表示名。楽天投信は CSV に名前が無いので、指定が無ければコードを使う。
+    name: Option<String>,
 }
 
 async fn create_instrument(
@@ -566,25 +570,42 @@ async fn create_instrument(
         "fund" => {
             if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(bad_request(
-                    "投資信託のコードは 6 桁の数字（例: 252634）で入力してください",
+                    "投資信託のコードは 6 桁の数字（例: 252634、100033）で入力してください",
                 ));
             }
-            let fund = state
-                .sources
-                .mufg
-                .fetch(&code)
-                .await
-                .map_err(|e| bad_request(format!("基準価額を取得できませんでした: {e:#}")))?;
-            let id = insert_instrument_or_conflict(
-                &state.pool,
-                "fund",
-                &fund.name,
-                "mufg",
-                &code,
-                "JPY",
-            )
-            .await?;
-            store::upsert_prices(&state.pool, id, &fund.bars).await?;
+            let source = body.source.as_deref().unwrap_or("mufg");
+            let (source, name, bars) = match source {
+                "mufg" => {
+                    let fund = state.sources.mufg.fetch(&code).await.map_err(|e| {
+                        bad_request(format!("基準価額を取得できませんでした: {e:#}"))
+                    })?;
+                    ("mufg", fund.name, fund.bars)
+                }
+                "rakuten" => {
+                    let fund = state.sources.rakuten.fetch(&code).await.map_err(|e| {
+                        bad_request(format!("基準価額を取得できませんでした: {e:#}"))
+                    })?;
+                    let name = body
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&code)
+                        .chars()
+                        .take(200)
+                        .collect::<String>();
+                    ("rakuten", name, fund.bars)
+                }
+                other => {
+                    return Err(bad_request(format!(
+                        "投資信託の取得元は mufg か rakuten です: {other}"
+                    )));
+                }
+            };
+            let id =
+                insert_instrument_or_conflict(&state.pool, "fund", &name, source, &code, "JPY")
+                    .await?;
+            store::upsert_prices(&state.pool, id, &bars).await?;
             let from = days_ago(today, 3650);
             let _ = batch::ensure_fx(&state.pool, &state.sources.yahoo, from).await;
             id

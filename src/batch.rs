@@ -1,6 +1,7 @@
 //! 価格・為替の取得、定期購入の計上、日次スナップショットの再計算。
 
 use crate::mufg;
+use crate::rakuten;
 use crate::store::{self, Instrument};
 use crate::valuation::{self, SnapshotInput};
 use crate::yahoo;
@@ -33,6 +34,7 @@ pub fn http_client(user_agent: &str) -> Result<reqwest::Client> {
 pub struct Sources {
     pub yahoo: yahoo::Client,
     pub mufg: mufg::Client,
+    pub rakuten: rakuten::Client,
     pub interval: Duration,
 }
 
@@ -41,11 +43,13 @@ impl Sources {
         http: reqwest::Client,
         yahoo_base_url: String,
         mufg_base_url: String,
+        rakuten_base_url: String,
         interval: Duration,
     ) -> Self {
         Self {
             yahoo: yahoo::Client::new(http.clone(), yahoo_base_url),
-            mufg: mufg::Client::new(http, mufg_base_url),
+            mufg: mufg::Client::new(http.clone(), mufg_base_url),
+            rakuten: rakuten::Client::new(http, rakuten_base_url),
             interval,
         }
     }
@@ -60,6 +64,8 @@ impl Sources {
             std::env::var("YAHOO_BASE_URL")
                 .unwrap_or_else(|_| "https://query1.finance.yahoo.com".into()),
             std::env::var("MUFG_BASE_URL").unwrap_or_else(|_| "https://www.am.mufg.jp".into()),
+            std::env::var("RAKUTEN_BASE_URL")
+                .unwrap_or_else(|_| "https://www.rakuten-toushin.co.jp".into()),
             Duration::from_millis(interval),
         )
     }
@@ -94,17 +100,27 @@ pub async fn sync_stock(
 }
 
 /// 投資信託の基準価額を全期間取り込む（公式のチャートデータは毎回全期間が入っている）。
-pub async fn sync_fund(
-    pool: &PgPool,
-    client: &mufg::Client,
-    instrument: &Instrument,
-) -> Result<usize> {
-    let fund = client
-        .fetch(&instrument.source_code)
-        .await
-        .with_context(|| format!("投信 {} の取得", instrument.source_code))?;
-    store::upsert_prices(pool, instrument.id, &fund.bars).await?;
-    Ok(fund.bars.len())
+pub async fn sync_fund(pool: &PgPool, sources: &Sources, instrument: &Instrument) -> Result<usize> {
+    let bars = match instrument.source.as_str() {
+        "rakuten" => {
+            let fund = sources
+                .rakuten
+                .fetch(&instrument.source_code)
+                .await
+                .with_context(|| format!("投信 {} の取得", instrument.source_code))?;
+            fund.bars
+        }
+        _ => {
+            let fund = sources
+                .mufg
+                .fetch(&instrument.source_code)
+                .await
+                .with_context(|| format!("投信 {} の取得", instrument.source_code))?;
+            fund.bars
+        }
+    };
+    store::upsert_prices(pool, instrument.id, &bars).await?;
+    Ok(bars.len())
 }
 
 /// 為替（USDJPY）を取り込む。履歴が足りなければ `earliest` から取り直す。
@@ -273,7 +289,7 @@ pub async fn run_batch(pool: &PgPool, sources: &Sources) -> Result<BatchReport> 
                     .await
                     .map(|_| ())
             }
-            "fund" => sync_fund(pool, &sources.mufg, instrument).await.map(|_| ()),
+            "fund" => sync_fund(pool, sources, instrument).await.map(|_| ()),
             _ => Ok(()),
         };
         if let Err(error) = result {
