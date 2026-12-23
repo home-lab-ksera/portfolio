@@ -29,7 +29,9 @@ pub fn value_at(series: &[(Date, f64)], date: Date) -> Option<f64> {
 }
 
 pub fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
+    let rounded = (value * 100.0).round() / 100.0;
+    // JSON に -0.0 が出ないように 0 にそろえる。
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 /// 銘柄の、ある日時点の保有数量（分割を今の株数に直したもの）。
