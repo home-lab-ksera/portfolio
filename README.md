@@ -8,7 +8,9 @@ home-lab-k8s の Deployment `portfolio`（`--serve`）と CronJob `portfolio-bat
 
 - 株式は Yahoo Finance の日足の終値と株式分割を取ります（`7203.T`、`AAPL` など）。
 - 投資信託は三菱UFJアセットマネジメントの公式チャートデータから基準価額を取ります（eMAXIS Slim など。ファンドコードは 6 桁）。
-  例: 国内株式（TOPIX）`252634`、先進国株式インデックス（除く日本）`252653`、新興国株式インデックス `252878`。
+  例: 国内株式（TOPIX）`252634`、先進国株式インデックス（除く日本）`252653`、新興国株式インデックス `252878`、米国株式(S&P500) `253266`。
+- 楽天投信投資顧問の投信は、公式サイトの基準価額 CSV（`/assets/csv/chart_<6桁>.csv`、Shift_JIS）から取ります。
+  例: 楽天・全米株式インデックス・ファンド（楽天・VTI）`100033`。CSV にファンド名が無いため、登録時に名前を指定します。
 - 為替は Yahoo Finance の `JPY=X`（USDJPY、1 ドルあたりの円）を使います。
 - 日次のバッチ（`--batch`）が、銘柄の価格・分割、為替、定期購入の計上、日次スナップショットの再計算を行います。
   1 つの取得先が失敗しても残りを処理し、終了コード 1 で失敗を通知します（`KubernetesCronJobFailed`）。
@@ -39,7 +41,7 @@ GET 以外は、同じ Origin・`X-Requested-With: portfolio`・`Content-Type: a
 | メソッドとパス | 内容 |
 |---|---|
 | `GET /api/portfolio?currency=JPY\|USD&period=1m\|3m\|6m\|1y\|3y\|all` | 概要（総資産・現金・有価証券・取得額・評価損益）、現金残高、保有銘柄、日次の系列 |
-| `GET /api/instruments`、`POST /api/instruments` | 銘柄の一覧と登録（`{"kind":"stock","code":"7203.T"}` か `{"kind":"fund","code":"252634"}`）。登録時に価格を取り込む |
+| `GET /api/instruments`、`POST /api/instruments` | 銘柄の一覧と登録（`{"kind":"stock","code":"7203.T"}`、`{"kind":"fund","code":"252634"}`、楽天投信は `{"kind":"fund","code":"100033","source":"rakuten","name":"..."}`）。登録時に価格を取り込む |
 | `DELETE /api/instruments/{id}` | 取引が無い銘柄を削除 |
 | `GET /api/transactions`、`POST /api/transactions` | 売買の一覧と登録。株式は単価と数量、投信の買いは金額か単価と数量、売りは数量を渡す |
 | `DELETE /api/transactions/{id}` | 取引を削除 |
@@ -77,7 +79,7 @@ portfolio_snapshots (snapshot_date, cash_jpy, securities_jpy, total_jpy)
 | `PGHOST`・`PGDATABASE`・`PGUSER`・`PGPASSWORD`・`PGSSLROOTCERT` | | PostgreSQL（verify-full）。`DATABASE_URL` があればそちらを使う |
 | `PGPOOL_MAX` | `2` | 接続の上限（1〜5） |
 | `LISTEN_ADDR` | `0.0.0.0:3000` | HTTP の待ち受け |
-| `YAHOO_BASE_URL`・`MUFG_BASE_URL` | 公式の URL | 取得先の上書き（テスト用） |
+| `YAHOO_BASE_URL`・`MUFG_BASE_URL`・`RAKUTEN_BASE_URL` | 公式の URL | 取得先の上書き（テスト用） |
 | `REQUEST_INTERVAL_MS` | `1000` | バッチで取得先への要求の間隔 |
 | `USER_AGENT` | `portfolio/0.1 (...)` | 取得先に送る User-Agent |
 

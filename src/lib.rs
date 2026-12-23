@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod mufg;
+pub mod rakuten;
 pub mod server;
 pub mod store;
 pub mod valuation;

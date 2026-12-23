@@ -38,6 +38,7 @@ fn app(pool: &PgPool) -> axum::Router {
         http,
         "http://127.0.0.1:1".into(),
         "http://127.0.0.1:1".into(),
+        "http://127.0.0.1:1".into(),
         Duration::ZERO,
     ));
     router(AppState {
