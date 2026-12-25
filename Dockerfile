@@ -31,6 +31,8 @@ RUN if [ "$(uname -m)" = x86_64 ]; then \
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /src/target/release/portfolio /portfolio
+# migration は実行時に読む（sqlx の macros feature を使わない）。
+COPY migrations /migrations
 USER 65532:65532
 EXPOSE 3000
 ENTRYPOINT ["/portfolio"]

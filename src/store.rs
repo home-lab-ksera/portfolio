@@ -61,7 +61,10 @@ pub fn connect() -> Result<PgPool, BoxError> {
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<(), BoxError> {
-    sqlx::migrate!("./migrations").run(pool).await?;
+    sqlx::migrate::Migrator::new(std::path::Path::new("./migrations"))
+        .await?
+        .run(pool)
+        .await?;
     Ok(())
 }
 
