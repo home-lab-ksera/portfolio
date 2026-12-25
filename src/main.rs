@@ -1,18 +1,22 @@
 use portfolio::batch::{self, Sources};
 use portfolio::server::{AppState, router};
 use portfolio::store;
+use std::str::FromStr;
 use std::{env, process::ExitCode, sync::Arc};
 use tracing::{error, info};
+use tracing_subscriber::filter::LevelFilter;
 
 const USAGE: &str = "usage: portfolio --serve | --migrate | --batch";
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
+    let level = env::var("RUST_LOG")
+        .ok()
+        .and_then(|value| LevelFilter::from_str(&value).ok())
+        .unwrap_or(LevelFilter::INFO);
     tracing_subscriber::fmt()
         .json()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        .with_max_level(level)
         .init();
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args
