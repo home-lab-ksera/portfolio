@@ -25,6 +25,7 @@ pub struct AppState {
     pub sources: Arc<Sources>,
 }
 
+#[derive(Debug)]
 pub struct ApiError(StatusCode, String);
 
 impl IntoResponse for ApiError {
@@ -994,6 +995,290 @@ mod tests {
         assert!(valid_symbol("JPY=X"));
         assert!(!valid_symbol(""));
         assert!(!valid_symbol("7203/../../x"));
+    }
+
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn app() -> Router {
+        Router::new()
+            .route(
+                "/x",
+                get(|| async { "ok" })
+                    .post(|| async { "ok" })
+                    .delete(|| async { "ok" }),
+            )
+            .layer(middleware::from_fn(protect))
+    }
+
+    fn request(method: Method, headers: &[(&str, &str)]) -> axum::http::Request<Body> {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri("/x")
+            .header(header::HOST, "portfolio.example");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    async fn send(
+        method: Method,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, String, Option<String>) {
+        let response = app().oneshot(request(method, headers)).await.unwrap();
+        let status = response.status();
+        let cache = response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .map(|v| v.to_str().unwrap().to_string());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned(), cache)
+    }
+
+    #[tokio::test]
+    async fn protect_allows_same_origin_json_requests() {
+        let (status, body, cache) = send(
+            Method::POST,
+            &[
+                ("Origin", "https://portfolio.example"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "application/json; charset=utf-8"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "ok");
+        assert_eq!(cache.as_deref(), Some("no-store"));
+
+        let (status, _, _) = send(
+            Method::POST,
+            &[
+                ("Origin", "https://portfolio.example/"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "Application/JSON ; charset=utf-8"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _, _) = send(
+            Method::DELETE,
+            &[
+                ("Origin", "https://portfolio.example"),
+                ("X-Requested-With", "portfolio"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert_eq!(send(Method::GET, &[]).await.0, StatusCode::OK);
+        assert_eq!(send(Method::HEAD, &[]).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn protect_rejects_cross_site_and_unmarked_requests() {
+        let (status, body, _) = send(
+            Method::POST,
+            &[
+                ("Origin", "https://evil.example"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "application/json"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body.contains("別のサイトからの操作は許可されていません"),
+            "{body}"
+        );
+
+        for headers in [
+            vec![],
+            vec![
+                ("Origin", "https://portfolio.example"),
+                ("Content-Type", "application/json"),
+            ],
+            vec![
+                ("Origin", "https://portfolio.example"),
+                ("X-Requested-With", "other"),
+                ("Content-Type", "application/json"),
+            ],
+            vec![
+                ("Origin", "https://portfolio.example"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "text/plain"),
+            ],
+            vec![
+                ("Origin", "https://portfolio.example"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "application/jsonx"),
+            ],
+        ] {
+            let (status, body, _) = send(Method::POST, &headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert!(body.contains("操作用ヘッダーが必要です"), "{body}");
+        }
+
+        let (status, body, _) = send(
+            Method::POST,
+            &[
+                ("Origin", "https://portfolio.example/extra"),
+                ("X-Requested-With", "portfolio"),
+                ("Content-Type", "application/json"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body.contains("別のサイトからの操作は許可されていません"),
+            "{body}"
+        );
+
+        let (status, _, _) = send(
+            Method::DELETE,
+            &[
+                ("Origin", "https://evil.example"),
+                ("X-Requested-With", "portfolio"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn same_origin_handles_ports_paths_and_missing_headers() {
+        let h = |origin: Option<&str>, host: Option<&str>| {
+            let mut map = HeaderMap::new();
+            if let Some(origin) = origin {
+                map.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+            if let Some(host) = host {
+                map.insert(header::HOST, host.parse().unwrap());
+            }
+            map
+        };
+        assert!(same_origin(&h(None, Some("p.example"))));
+        assert!(same_origin(&h(
+            Some("https://p.example"),
+            Some("p.example")
+        )));
+        assert!(same_origin(&h(
+            Some("http://127.0.0.1:5174"),
+            Some("127.0.0.1:5174")
+        )));
+        assert!(!same_origin(&h(
+            Some("http://127.0.0.1"),
+            Some("127.0.0.1:5174")
+        )));
+        assert!(!same_origin(&h(Some("ftp://p.example"), Some("p.example"))));
+        assert!(!same_origin(&h(
+            Some("https://p.example/x"),
+            Some("p.example")
+        )));
+        assert!(!same_origin(&h(Some("https://p.example"), None)));
+        assert!(!same_origin(&h(Some("null"), Some("p.example"))));
+        assert!(!same_origin(&h(Some("not a url"), Some("p.example"))));
+    }
+
+    #[test]
+    fn converts_currencies_and_finds_latest_prices() {
+        let d = |s: &str| s.parse::<Date>().unwrap();
+        let fx = vec![
+            (d("2026-01-01"), 150.0),
+            (d("2026-01-03"), 0.0),
+            (d("2026-01-05"), 160.0),
+        ];
+        assert_eq!(fx_at(&fx, d("2026-01-02")), Some(150.0));
+        assert_eq!(fx_at(&fx, d("2026-01-04")), None);
+        assert_eq!(fx_at(&fx, d("2026-01-06")), Some(160.0));
+        assert_eq!(fx_at(&[], d("2026-01-01")), None);
+        assert_eq!(
+            convert(100.0, "JPY", "JPY", &fx, d("2026-01-02")),
+            Some(100.0)
+        );
+        assert_eq!(
+            convert(2.0, "USD", "JPY", &fx, d("2026-01-02")),
+            Some(300.0)
+        );
+        assert_eq!(
+            convert(300.0, "JPY", "USD", &fx, d("2026-01-02")),
+            Some(2.0)
+        );
+        assert_eq!(convert(2.0, "USD", "JPY", &fx, d("2026-01-04")), None);
+        let prices = vec![(d("2026-01-01"), 10.0), (d("2026-01-05"), 12.0)];
+        assert_eq!(price_at(&[], d("2026-01-01")), None);
+        assert_eq!(
+            price_at(&prices, d("2025-12-31")),
+            Some((d("2026-01-01"), 10.0))
+        );
+        assert_eq!(
+            price_at(&prices, d("2026-01-03")),
+            Some((d("2026-01-01"), 10.0))
+        );
+        assert_eq!(
+            price_at(&prices, d("2026-01-05")),
+            Some((d("2026-01-05"), 12.0))
+        );
+        assert_eq!(
+            price_at(&prices, d("2026-02-01")),
+            Some((d("2026-01-05"), 12.0))
+        );
+    }
+
+    #[test]
+    fn validates_symbols_and_positive_numbers() {
+        assert!(valid_symbol(&"A".repeat(20)));
+        assert!(!valid_symbol(&"A".repeat(21)));
+        for ch in ['.', '-', '^', '='] {
+            assert!(valid_symbol(&format!("A{ch}B")));
+        }
+        assert!(!valid_symbol("A B"));
+        assert!(!valid_symbol("A/B"));
+        assert!(!valid_symbol("あ"));
+        assert_eq!(positive(1.0, "金額").unwrap(), 1.0);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                positive(bad, "金額").unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(round6(1.23456789), 1.234568);
+    }
+
+    #[tokio::test]
+    async fn api_error_and_router_health_render_expected_responses() {
+        let response = ApiError(StatusCode::BAD_REQUEST, "だめ".into()).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], r#"{"error":"だめ"}"#.as_bytes());
+
+        let response = ApiError::from(anyhow::anyhow!("secret detail")).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], r#"{"error":"取得できませんでした"}"#.as_bytes());
+
+        let pool = PgPool::connect_lazy("postgres://user@127.0.0.1:1/db").unwrap();
+        let sources = Arc::new(Sources::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:1".into(),
+            "http://127.0.0.1:1".into(),
+            "http://127.0.0.1:1".into(),
+            std::time::Duration::ZERO,
+        ));
+        let response = router(AppState { pool, sources })
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"ok");
     }
 
     #[test]

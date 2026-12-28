@@ -318,3 +318,30 @@ pub async fn run_batch(pool: &PgPool, sources: &Sources) -> Result<BatchReport> 
         snapshots,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    #[test]
+    fn today_is_the_jst_date() {
+        let today = today_jst();
+        let expected = Offset::constant(9).to_datetime(Timestamp::now()).date();
+        assert_eq!(today, expected);
+    }
+
+    #[test]
+    fn days_ago_subtracts_days_and_clamps_at_the_epoch_floor() {
+        assert_eq!(days_ago(date(2026, 1, 10), 5), date(2026, 1, 5));
+        assert_eq!(days_ago(date(2026, 3, 1), 1), date(2026, 2, 28));
+        assert_eq!(days_ago(date(2000, 1, 1), 1), date(1999, 12, 31));
+        assert_eq!(days_ago(date(-9999, 1, 1), 1), date(2000, 1, 1));
+        assert_eq!(days_ago(date(2026, 1, 1), 0), date(2026, 1, 1));
+    }
+
+    #[test]
+    fn http_client_builds() {
+        assert!(http_client("portfolio/1.0").is_ok());
+    }
+}
