@@ -135,6 +135,107 @@ mod tests {
         assert!((fund.bars[0].1 - 0.9896).abs() < 1e-9);
     }
 
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    const OK_BODY: &str = r#"{"FUND_CD":"252634","FUND_NAME":"ｅＭＡＸＩＳ Ｓｌｉｍ 国内株式（ＴＯＰＩＸ）","ROWS":[{"BASE_DATE":"20170227","BASE_PRICE":9896}]}"#;
+
+    fn serve(responses: Vec<(u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        std::thread::spawn(move || {
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf).to_string());
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    429 => "Too Many Requests",
+                    500 => "Internal Server Error",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        (format!("http://{addr}"), requests)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_validates_codes_and_retries_transient_statuses() {
+        let client = Client::new(reqwest::Client::new(), "http://127.0.0.1:1".into());
+        for code in ["", "12345", "1234567", "abcdef"] {
+            assert!(client.fetch(code).await.is_err(), "{code}");
+        }
+
+        let (url, requests) = serve(vec![
+            (200, OK_BODY),
+            (429, ""),
+            (200, OK_BODY),
+            (503, ""),
+            (200, OK_BODY),
+        ]);
+        let client = Client::new(reqwest::Client::new(), url);
+        for _ in 0..3 {
+            let fund = client.fetch("252634").await.unwrap();
+            assert_eq!(fund.bars.len(), 1);
+            assert_eq!(fund.bars[0].0, "2017-02-27".parse::<Date>().unwrap());
+        }
+        let reqs = requests.lock().unwrap();
+        assert!(
+            reqs[0].starts_with("GET /fund_file/chart/chart_data_252634.js HTTP/1.1"),
+            "{}",
+            reqs[0]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_fails_fast_on_client_errors_and_gives_up_after_four_attempts() {
+        let (url, requests) = serve(vec![(404, "missing")]);
+        let client = Client::new(reqwest::Client::new(), url);
+        let error = client.fetch("252634").await.unwrap_err().to_string();
+        assert!(error.contains("HTTP 404"), "{error}");
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let (url, requests) = serve(vec![(500, "x"), (500, "x"), (500, "x"), (500, "x")]);
+        let client = Client::new(reqwest::Client::new(), url);
+        let error = client.fetch("252634").await.unwrap_err().to_string();
+        assert!(error.contains("HTTP 500"), "{error}");
+        assert_eq!(requests.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn parse_compact_date_requires_eight_digits() {
+        assert_eq!(
+            parse_compact_date("20260102").unwrap(),
+            "2026-01-02".parse::<Date>().unwrap()
+        );
+        for bad in ["2026010", "2026010a", "202601020", "20261301", "20260132"] {
+            assert!(parse_compact_date(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn rejects_mismatched_or_broken_data() {
         assert!(parse("not json", "252634").is_err());
